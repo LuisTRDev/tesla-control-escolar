@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { SkeletonList } from '@/components/ui/Skeleton'
 import PullToRefresh from '@/components/ui/PullToRefresh'
 import { reportError } from '@/lib/security'
@@ -42,7 +42,7 @@ export default function AlertCenter({ open, onClose, classrooms, currentClassroo
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
@@ -53,12 +53,11 @@ export default function AlertCenter({ open, onClose, classrooms, currentClassroo
     } finally {
       setLoading(false)
     }
-  }
+  }, [status, classroomId])
 
   useEffect(() => {
     if (open) void load()
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- load() se recrea en cada render; solo debe correr al abrir o cambiar el filtro
-  }, [open, status, classroomId])
+  }, [open, load])
 
   const counts = useMemo(() => ({
     total: alerts.length,

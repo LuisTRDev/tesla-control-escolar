@@ -52,13 +52,13 @@ export default function PdaMode({ open, onClose, students, classrooms, records, 
 
   const findByDni = useCallback((clean: string) => students.find((student) => (student.dni ?? '').replace(/D/g, '') === clean), [students])
 
-  function showDni(clean: string) {
+  const showDni = useCallback((clean: string) => {
     if (clean.length !== 8) { setSelected(null); setMessage('Ingresa o escanea un DNI de 8 dígitos.'); return }
     const found = findByDni(clean)
     if (!found) { setSelected(null); setMessage('DNI no encontrado en la base de alumnos.'); return }
     setSelected(found)
     setMessage('')
-  }
+  }, [findByDni])
 
   function lookup() { showDni(dni.replace(/D/g, '').slice(0, 8)) }
 
@@ -69,8 +69,7 @@ export default function PdaMode({ open, onClose, students, classrooms, records, 
     setDni(clean)
     showDni(clean)
     haptic('success')
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [findByDni])
+  }, [findByDni, showDni])
   useKeyboardScanner(open, handleScan)
 
   async function run(type: 'ENTRY' | 'EXIT') {

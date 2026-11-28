@@ -7,7 +7,7 @@ import { useToast } from '@/lib/toast'
 import { MotionConfig } from 'framer-motion'
 import { isAdminRole } from '@/services/rosterService'
 import {
-  AlertTriangle, Ban, Bell, CalendarCheck2, CalendarOff, ChevronDown, Clock3, HelpCircle, Menu, MessageCircle, Monitor, Search, Settings2, Shirt, Users, UserX, X,
+  AlertTriangle, Ban, Bell, CalendarCheck2, CalendarOff, ChevronDown, Clock3, HelpCircle, Menu, MessageCircle, Monitor, Settings2, Shirt, Users, UserX, X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { TimePicker } from '@/components/ui/TimePicker'
@@ -39,17 +39,19 @@ import MarkAbsenceDialog from '@/components/attendance/MarkAbsenceDialog'
 import ScheduleCalendarSettings from '@/components/attendance/ScheduleCalendarSettings'
 import AttendanceEditDialog from '@/components/attendance/AttendanceEditDialog'
 import StudentAttendanceCard from '@/components/attendance/StudentAttendanceCard'
+import AttendanceSearch from '@/components/attendance/AttendanceSearch'
 import type { WhatsAppQueueItem } from '@/components/WhatsAppQueue'
 import { useNetworkSync } from '@/hooks/useNetworkSync'
 import { useSchoolRealtime } from '@/hooks/useSchoolRealtime'
 import { usePwaInstall } from '@/hooks/usePwaInstall'
 import InstallInvite from '@/components/InstallInvite'
-import { Input } from '@/components/ui/Input'
 import { MAX_NOTIFICATIONS_PER_PAGE, type NotificationPrintData } from '@/lib/notificationTypes'
 import { emptyPresentationDraft, getPresentationViolationLabels, getViolationCount, type PresentationDraft } from '@/lib/presentation'
 import { playFeedback, type FeedbackKind } from '@/lib/feedback'
 import { matchesQuery, studentMatches } from '@/lib/search'
-import { hasOpenOverlay, isTypingTarget, pickEnterTarget } from '@/lib/shortcuts'
+import { pickEnterTarget } from '@/lib/shortcuts'
+import { useAttendanceShortcuts } from '@/hooks/useAttendanceShortcuts'
+import { useAttendanceWorkspace } from '@/hooks/useAttendanceWorkspace'
 import { useOverlayScrollLock } from '@/lib/scrollLock'
 import { useBackClose } from '@/lib/backClose'
 import { useTodayKey } from '@/hooks/useTodayKey'
@@ -62,9 +64,9 @@ import { getCurrentTime, getPreferences, getTodayKey, savePreferences, type User
 import { monthRangeKeys } from '@/lib/dates'
 import { inactiveLabel, isActiveStudent, isInactive } from '@/lib/studentStatus'
 import {
-  deleteAttendanceForDate, deleteAttendanceRecord, deletePresentationForDate, getAttendanceRange, getEntryLimit, getPresentationRange, getStudents,
+  deleteAttendanceForDate, deleteAttendanceRecord, deletePresentationForDate,
   registerAttendance, registerBulkAttendance, registerExitAttendance, saveEntryLimit, savePresentation as savePresentationRemote,
-  getToleranceSettings, saveToleranceSettings, type ToleranceSettings,  updateAttendanceEntryTime,
+  saveToleranceSettings, type ToleranceSettings,  updateAttendanceEntryTime,
 } from '@/services/schoolService'
 import {
   ensureNotificationForLateAttendance,
@@ -82,7 +84,6 @@ import { getWhatsAppTemplates, saveWhatsAppTemplates } from '@/services/whatsapp
 import { friendlyError } from '@/lib/errorMessages'
 import {
   CALENDAR_KIND_LABELS, EMPTY_DAY_STATUS, findPermission, getDayStatusData, getEffectiveSchedule, removeAbsence, saveLevelSchedule,
-  type DayStatusData,
 } from '@/services/dayStatusService'
 import type {
   AbsenceRecord, AttendanceFilter, AttendanceRecord, Classroom, EarlyExit, NotificationRecord, PresentationFilter,
@@ -137,17 +138,15 @@ function readErrorsSeenAt() {
 
 export default function Attendance({ userName, userRole, classrooms, classroom, onClassroomChange, onLogout, startModule = null }: Props) {
   const toast = useToast()
+  const showToast = toast.show
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<AttendanceFilter>('ALL')
   const [presentationFilter, setPresentationFilter] = useState<PresentationFilter>('ALL')
-  const [students, setStudents] = useState<Student[]>([])
-  const [records, setRecords] = useState<AttendanceRecord[]>([])
-  const [presentationRecords, setPresentationRecords] = useState<PresentationRecord[]>([])
-  const [notifications, setNotifications] = useState<NotificationRecord[]>([])
-  const [entryLimit, setEntryLimit] = useState('07:45')
-  const [toleranceSettings, setToleranceSettings] = useState<ToleranceSettings>({ enabled: false, minutes: 5 })
-  const [loadingData, setLoadingData] = useState(true)
-  const [dataError, setDataError] = useState('')
+  const {
+    students, records, setRecords, presentationRecords, setPresentationRecords,
+    notifications, setNotifications, entryLimit, setEntryLimit, toleranceSettings, setToleranceSettings,
+    loadingData, dataError, setDataError, dayStatus, setDayStatus, reloadData,
+  } = useAttendanceWorkspace()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [dashboardOpen, setDashboardOpen] = useState(false)
   const [reportsOpen, setReportsOpen] = useState(false)
@@ -188,7 +187,6 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
   const [whatsAppQueueOpen, setWhatsAppQueueOpen] = useState(false)
   const [waTemplates, setWaTemplates] = useState<WhatsAppTemplates>({})
   const [waTemplatesShared, setWaTemplatesShared] = useState(true)
-  const [dayStatus, setDayStatus] = useState<DayStatusData>(EMPTY_DAY_STATUS)
   const [justifyTarget, setJustifyTarget] = useState<JustifyTarget | null>(null)
   // Documento recibido desde el menú Compartir del teléfono, a la espera de elegir alumno.
   const [sharedFile, setSharedFile] = useState<File | null>(null)
@@ -209,30 +207,6 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
   const darkMode = preferences.theme === 'dark' || (preferences.theme === 'system' && systemDark)
   const sizeClass = preferences.interfaceSize === 'large' ? 'text-[17px]' : ''
-
-  const reloadData = useCallback(async (showLoading = true) => {
-    if (showLoading) setLoadingData(true); setDataError('')
-    try {
-      const range = monthRangeKeys()
-      const [studentData, attendanceData, presentationData, notificationData, limit, tolerance] = await Promise.all([
-        getStudents(),
-        getAttendanceRange(range.from, range.to),
-        getPresentationRange(range.from, range.to),
-        getNotifications(),
-        getEntryLimit(),
-        getToleranceSettings(),
-      ])
-      setStudents(studentData)
-      setRecords(attendanceData)
-      setPresentationRecords(presentationData)
-      setNotifications(notificationData)
-      setEntryLimit(limit)
-      setToleranceSettings(tolerance)
-      setDayStatus(await getDayStatusData(range.from, range.to).catch((error) => { reportError('Attendance', error); return EMPTY_DAY_STATUS }))
-    } catch (error) {
-      reportError('Attendance', error); setDataError(friendlyError(error, 'No se pudieron cargar los datos locales/remotos.'))
-    } finally { if (showLoading) setLoadingData(false) }
-  }, [])
 
   // Las sincronizaciones de fondo actualizan los datos sin desmontar ni bloquear la pantalla.
   const pullInBackground = useCallback(async () => { await reloadData(false) }, [reloadData])
@@ -265,7 +239,7 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
   useEffect(() => {
     if (!lastSyncResult) return
     if (lastSyncResult.conflicts > 0) {
-      toast.show({
+      showToast({
         title: `${lastSyncResult.conflicts} conflicto${lastSyncResult.conflicts === 1 ? '' : 's'} resuelto${lastSyncResult.conflicts === 1 ? '' : 's'} al sincronizar`,
         description: 'Otro equipo había registrado a los mismos alumnos. Se guardó la hora más temprana.',
         variant: 'info',
@@ -274,7 +248,7 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
       })
     }
     if (lastSyncResult.blocked > 0) {
-      toast.show({
+      showToast({
         title: `El servidor rechazó ${lastSyncResult.blocked} marca${lastSyncResult.blocked === 1 ? '' : 's'}`,
         description: 'Ya no se reintentan solas. Avisa al administrador.',
         variant: 'error',
@@ -282,8 +256,7 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
         action: { label: 'Ver', onClick: () => setSyncPanelOpen(true) },
       })
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- solo reacciona a un resultado nuevo, no a cambios de toast
-  }, [lastSyncResult])
+  }, [lastSyncResult, showToast])
 
   // Monitoreo (solo admin): cantidad de errores nuevos desde la última revisión.
   const refreshErrorCount = useCallback(() => {
@@ -361,15 +334,21 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
 
     window.addEventListener('tesla-realtime-event', handleRealtimeEvent)
     return () => window.removeEventListener('tesla-realtime-event', handleRealtimeEvent)
-  }, [presentationRecords])
+  }, [presentationRecords, setNotifications, setPresentationRecords, setRecords])
 
   useEffect(() => { void reloadData(true) }, [reloadData])
   useEffect(() => {
-    void getWhatsAppTemplates().then((result) => { setWaTemplates(result.templates); setWaTemplatesShared(result.shared) })
+    void getWhatsAppTemplates().then((result) => {
+      setWaTemplates(result.templates)
+      setWaTemplatesShared(result.shared)
+    })
   }, [])
   // Modo bajo consumo: sin animaciones, transiciones ni desenfoques (ver index.css).
   useEffect(() => { document.documentElement.classList.toggle('low-power', preferences.lowPowerMode) }, [preferences.lowPowerMode])
-  useEffect(() => { document.documentElement.classList.toggle('dark', darkMode); return () => document.documentElement.classList.remove('dark') }, [darkMode])
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode)
+    return () => document.documentElement.classList.remove('dark')
+  }, [darkMode])
   // Barra del sistema (Android) del mismo color que la cabecera, como en una app nativa.
   // Hay una etiqueta por esquema del sistema (index.html): se actualizan todas para respetar el tema elegido en la app.
   useEffect(() => { document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute('content', darkMode ? '#020617' : '#ffffff')) }, [darkMode])
@@ -406,7 +385,10 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
   useBackClose(historyStudent !== null, () => setHistoryStudent(null))
   useBackClose(whatsAppStudent !== null, () => setWhatsAppStudent(null))
   useBackClose(editingAttendance !== null, () => setEditingAttendance(null))
-  useBackClose(justifyTarget !== null, () => { setJustifyTarget(null); setSharedForJustify(null) })
+  useBackClose(justifyTarget !== null, () => {
+    setJustifyTarget(null)
+    setSharedForJustify(null)
+  })
   useBackClose(sharedFile !== null, () => setSharedFile(null))
   useBackClose(permissionStudent !== null, () => setPermissionStudent(null))
   useBackClose(earlyExitStudent !== null, () => setEarlyExitStudent(null))
@@ -415,9 +397,17 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
   // persistente para que Android no borre la cola offline.
   useEffect(() => { setAppBadge(syncState.pending) }, [syncState.pending])
   useEffect(() => { void requestPersistentStorage() }, [])
-  useEffect(() => { const media=window.matchMedia('(prefers-color-scheme: dark)'); const update=(e:MediaQueryListEvent)=>setSystemDark(e.matches); media.addEventListener('change',update); return()=>media.removeEventListener('change',update) }, [])
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const update = (event: MediaQueryListEvent) => setSystemDark(event.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
   // Solo fecha y Dashboard dependen de now: basta refrescar cada 30 s (el reloj con segundos es LiveClock).
-  useEffect(() => { const timer=window.setInterval(()=>setNow(new Date()),30000); return()=>window.clearInterval(timer) }, [])
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const formattedDate = now.toLocaleDateString('es-PE',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})
   function updatePreferences(next: UserPreferences) { setPreferences(savePreferences(next)) }
@@ -442,7 +432,8 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
     const map = new Map<string, NotificationRecord[]>()
     for (const item of notifications) {
       const list = map.get(item.studentId)
-      if (list) list.push(item); else map.set(item.studentId, [item])
+      if (list) list.push(item)
+      else map.set(item.studentId, [item])
     }
     for (const list of map.values()) list.sort((a, b) => b.notificationNumber - a.notificationNumber || b.generatedAt.localeCompare(a.generatedAt))
     return map
@@ -456,13 +447,15 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
   useEffect(() => {
     if (readSharedParam() === null) return
     void takeSharedFiles().then((files) => {
-      if (files.length === 0) { toast.info('No se recibió ningún documento.'); return }
+      if (files.length === 0) {
+        showToast({ title: 'No se recibió ningún documento.', variant: 'info' })
+        return
+      }
       setSharedFile(files[0])
-      if (files.length > 1) toast.info('Se recibieron varios documentos: se usará el primero.')
+      if (files.length > 1) showToast({ title: 'Se recibieron varios documentos: se usará el primero.', variant: 'info' })
     }).catch((error) => reportError('Attendance', error))
   // Solo al abrir la app desde Compartir.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [showToast])
 
   function sharedStudentStatus(student: Student): SharedStudentStatus {
     const record = recordByStudent.get(student.id)
@@ -476,12 +469,18 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
   // El documento se adjunta al justificar la tardanza o falta de hoy, con el mismo diálogo de siempre.
   function pickSharedStudent(student: Student) {
     if (!sharedFile) return
-    if (!dayStatus.available) { toast.info('La justificación de faltas y tardanzas no está disponible.'); return }
+    if (!dayStatus.available) {
+      toast.info('La justificación de faltas y tardanzas no está disponible.')
+      return
+    }
     const record = recordByStudent.get(student.id)
     const absence = absenceByStudent.get(student.id)
     if (record?.status === 'LATE' && !record.justified) setJustifyTarget({ kind: 'LATE', student, record })
     else if (absence?.status === 'UNJUSTIFIED') setJustifyTarget({ kind: 'ABSENCE', student, absence })
-    else { toast.info(`${student.firstName} no tiene una tardanza ni una falta sin justificar hoy.`); return }
+    else {
+      toast.info(`${student.firstName} no tiene una tardanza ni una falta sin justificar hoy.`)
+      return
+    }
     setSharedForJustify(sharedFile)
     setSharedFile(null)
   }
@@ -499,7 +498,10 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
   }
   function addAbsences(saved: AbsenceRecord[]) {
     setDayStatus((curr) => ({ ...curr, absences: [...curr.absences.filter((a) => !saved.some((s) => s.id === a.id)), ...saved] }))
-    if (saved.length === 0) { toast.info('No se registró ninguna falta', 'Esos alumnos ya tenían ingreso o falta hoy.'); return }
+    if (saved.length === 0) {
+      toast.info('No se registró ninguna falta', 'Esos alumnos ya tenían ingreso o falta hoy.')
+      return
+    }
     const justifiedCount = saved.filter((a) => a.status === 'JUSTIFIED').length
     const single = saved.length === 1 ? studentMap.get(saved[0].studentId) : undefined
     toast.success(
@@ -542,11 +544,17 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
     for (const table of ['student_absences', 'student_permissions', 'early_exits', 'school_calendar', 'level_schedules']) {
       channel = channel.on('postgres_changes', { event: '*', schema: 'public', table }, () => {
         if (timer !== null) window.clearTimeout(timer)
-        timer = window.setTimeout(() => { timer = null; void reloadDayStatusRef.current() }, 200)
+        timer = window.setTimeout(() => {
+          timer = null
+          void reloadDayStatusRef.current()
+        }, 200)
       })
     }
     channel.subscribe()
-    return () => { if (timer !== null) window.clearTimeout(timer); void supabase.removeChannel(channel) }
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+      void supabase.removeChannel(channel)
+    }
   }, [dayStatus.available])
 
   const classroomRecords = classroomStudents.map((s) => recordByStudent.get(s.id)).filter((r): r is AttendanceRecord => Boolean(r))
@@ -562,9 +570,14 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
   const filtered = useMemo(() => classroomStudents.filter((student)=>{
     if(!studentMatches(student, query)) return false
     const attendance=recordByStudent.get(student.id)
-    if(filter==='ON_TIME'&&attendance?.status!=='ON_TIME')return false; if(filter==='LATE'&&attendance?.status!=='LATE')return false; if(filter==='PENDING'&&(attendance||absenceByStudent.has(student.id)||findPermission(todayPermissions, student.id, today, 'ABSENCE')))return false; if(filter==='ABSENT'&&(attendance||!(absenceByStudent.has(student.id)||findPermission(todayPermissions, student.id, today, 'ABSENCE'))))return false
+    if(filter==='ON_TIME'&&attendance?.status!=='ON_TIME')return false
+    if(filter==='LATE'&&attendance?.status!=='LATE')return false
+    if(filter==='PENDING'&&(attendance||absenceByStudent.has(student.id)||findPermission(todayPermissions, student.id, today, 'ABSENCE')))return false
+    if(filter==='ABSENT'&&(attendance||!(absenceByStudent.has(student.id)||findPermission(todayPermissions, student.id, today, 'ABSENCE'))))return false
     const presentation=presentationByStudent.get(student.id)
-    if(presentationFilter==='COMPLIANT'&&presentation?.status!=='COMPLIANT')return false; if(presentationFilter==='NON_COMPLIANT'&&presentation?.status!=='NON_COMPLIANT')return false; if(presentationFilter==='PENDING'&&presentation)return false
+    if(presentationFilter==='COMPLIANT'&&presentation?.status!=='COMPLIANT')return false
+    if(presentationFilter==='NON_COMPLIANT'&&presentation?.status!=='NON_COMPLIANT')return false
+    if(presentationFilter==='PENDING'&&presentation)return false
     return true
   }), [classroomStudents, query, recordByStudent, presentationByStudent, filter, presentationFilter, absenceByStudent, todayPermissions, today])
 
@@ -580,7 +593,10 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
   function handleSearchKey(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Escape') {
       event.preventDefault()
-      if (query) { setQuery(''); setSearchHint('') } else searchRef.current?.blur()
+      if (query) {
+        setQuery('')
+        setSearchHint('')
+      } else searchRef.current?.blur()
       return
     }
     if (event.key !== 'Enter' || !query.trim()) return
@@ -595,18 +611,15 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
     }
   }
 
-  // Atajos globales de PC (no se activan mientras se escribe ni con un panel abierto).
-  useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey || isTypingTarget(event.target) || hasOpenOverlay()) return
-      if (event.key === '/') { event.preventDefault(); searchRef.current?.focus() }
-      else if (event.key === '?') { event.preventDefault(); setHelpOpen(true) }
-      else if (event.key === 'q' || event.key === 'Q') { event.preventDefault(); setQuickModeOpen(true) }
-      else if (event.key === 's' || event.key === 'S') { event.preventDefault(); setSyncPanelOpen(true) }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  const openHelpShortcut = useCallback(() => setHelpOpen(true), [])
+  const openQuickShortcut = useCallback(() => setQuickModeOpen(true), [])
+  const openSyncShortcut = useCallback(() => setSyncPanelOpen(true), [])
+  useAttendanceShortcuts({
+    searchRef,
+    openHelp: openHelpShortcut,
+    openQuickMode: openQuickShortcut,
+    openSyncPanel: openSyncShortcut,
+  })
 
   function openBulkAttendance() {
     // Todos pre-seleccionados por defecto: el auxiliar desmarca solo
@@ -634,7 +647,10 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
 
   async function confirmBulkAttendance() {
     const ids = Array.from(bulkAttendanceSelected)
-    if (ids.length === 0) { setBulkAttendanceOpen(false); return }
+    if (ids.length === 0) {
+      setBulkAttendanceOpen(false)
+      return
+    }
     setBulkAttendanceSaving(true)
     try {
       await bulkMarkStudents(ids)
@@ -672,7 +688,12 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
         duration: 5000,
         action: { label: 'Deshacer', onClick: () => void undoMark(rec, name) },
       })
-    } catch(error){ feedback('error'); reportError('Attendance', error); setDataError(friendlyError(error, 'No se pudo registrar la entrada.')); toast.error('No se pudo registrar la entrada', friendlyError(error)) }
+    } catch (error) {
+      feedback('error')
+      reportError('Attendance', error)
+      setDataError(friendlyError(error, 'No se pudo registrar la entrada.'))
+      toast.error('No se pudo registrar la entrada', friendlyError(error))
+    }
   }
 
   async function undoMark(rec: AttendanceRecord, name: string) {
@@ -691,7 +712,10 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
 
   async function markExit(studentId: string) {
     const record = recordByStudent.get(studentId)
-    if (!record) { setDataError('El alumno no tiene entrada registrada hoy, no se puede marcar salida.'); return }
+    if (!record) {
+      setDataError('El alumno no tiene entrada registrada hoy, no se puede marcar salida.')
+      return
+    }
     if (record.exitTime) return
     try {
       const updated = await registerExitAttendance(record, getCurrentTime())
@@ -785,25 +809,45 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
       setPresentationRecords((r) => r.filter((x) => x.date !== today))
       setNotifications((items) => items.filter((item) => item.date !== today))
     }
-    catch(error){ reportError('Attendance', error); setDataError(friendlyError(error, 'No se pudo reiniciar el día.')) }
+    catch (error) {
+      reportError('Attendance', error)
+      setDataError(friendlyError(error, 'No se pudo reiniciar el día.'))
+    }
   }
-  function changeClassroom(classroomId:string){ const selected=classrooms.find((i)=>i.id===classroomId); if(!selected)return; setQuery('');setFilter('ALL');setPresentationFilter('ALL');onClassroomChange(selected); if(preferences.rememberClassroom)updatePreferences({...preferences,lastClassroomId:selected.id}) }
+  function changeClassroom(classroomId: string) {
+    const selected = classrooms.find((i) => i.id === classroomId)
+    if (!selected) return
+    setQuery('')
+    setFilter('ALL')
+    setPresentationFilter('ALL')
+    onClassroomChange(selected)
+    if (preferences.rememberClassroom) updatePreferences({ ...preferences, lastClassroomId: selected.id })
+  }
   async function updateEntryLimit(value:string){
     if (currentLevelSchedule) {
       const next = { ...currentLevelSchedule, entryLimit: value }
       setDayStatus((curr) => ({ ...curr, schedules: curr.schedules.map((item) => (item.level === next.level ? next : item)) }))
       try { await saveLevelSchedule(next) }
-      catch(error){ reportError('Attendance', error); setDataError(friendlyError(error, 'No se pudo actualizar la hora límite.')) }
+      catch (error) {
+        reportError('Attendance', error)
+        setDataError(friendlyError(error, 'No se pudo actualizar la hora límite.'))
+      }
       return
     }
     setEntryLimit(value)
     try { await saveEntryLimit(value) }
-    catch(error){ reportError('Attendance', error); setDataError(friendlyError(error, 'No se pudo actualizar la hora límite.')) }
+    catch (error) {
+      reportError('Attendance', error)
+      setDataError(friendlyError(error, 'No se pudo actualizar la hora límite.'))
+    }
   }
   async function updateTolerance(next: ToleranceSettings){
     setToleranceSettings(next)
     try { await saveToleranceSettings(next) }
-    catch(error){ reportError('Attendance', error); setDataError(friendlyError(error, 'No se pudo actualizar la tolerancia.')) }
+    catch (error) {
+      reportError('Attendance', error)
+      setDataError(friendlyError(error, 'No se pudo actualizar la tolerancia.'))
+    }
   }
   function openPresentation(student:Student){
     const existing=presentationByStudent.get(student.id)
@@ -1125,14 +1169,64 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
         userRole={userRole}
         formattedDate={formattedDate}
         active={usersOpen ? 'users' : errorsOpen ? 'errors' : helpOpen ? 'help' : rosterOpen ? 'roster' : tvPanelOpen ? 'tv' : historicalImportOpen ? 'historical' : backupOpen ? 'backup' : quickModeOpen ? 'quick' : auditOpen ? 'audit' : dailySummaryOpen ? 'summary' : alertsOpen ? 'alerts' : cobranzaOpen ? 'cobranza' : reportsOpen ? 'reports' : dashboardOpen ? 'dashboard' : 'home'}
-        onHome={() => { setDashboardOpen(false); setReportsOpen(false); setAlertsOpen(false); setDailySummaryOpen(false); setAuditOpen(false); setCobranzaOpen(false); window.scrollTo({ top: 0, behavior: 'smooth' }) }}
-        onDashboard={() => { setDashboardOpen(true); setReportsOpen(false); setAlertsOpen(false); setDailySummaryOpen(false); setAuditOpen(false); setCobranzaOpen(false) }}
-        onReports={() => { setReportsOpen(true); setDashboardOpen(false); setAlertsOpen(false); setDailySummaryOpen(false); setAuditOpen(false); setCobranzaOpen(false) }}
-        onCobranza={() => { setCobranzaOpen(true); setDashboardOpen(false); setReportsOpen(false); setAlertsOpen(false); setDailySummaryOpen(false); setAuditOpen(false) }}
+        onHome={() => {
+          setDashboardOpen(false)
+          setReportsOpen(false)
+          setAlertsOpen(false)
+          setDailySummaryOpen(false)
+          setAuditOpen(false)
+          setCobranzaOpen(false)
+          window.scrollTo({ top: 0, behavior: 'smooth' })
+        }}
+        onDashboard={() => {
+          setDashboardOpen(true)
+          setReportsOpen(false)
+          setAlertsOpen(false)
+          setDailySummaryOpen(false)
+          setAuditOpen(false)
+          setCobranzaOpen(false)
+        }}
+        onReports={() => {
+          setReportsOpen(true)
+          setDashboardOpen(false)
+          setAlertsOpen(false)
+          setDailySummaryOpen(false)
+          setAuditOpen(false)
+          setCobranzaOpen(false)
+        }}
+        onCobranza={() => {
+          setCobranzaOpen(true)
+          setDashboardOpen(false)
+          setReportsOpen(false)
+          setAlertsOpen(false)
+          setDailySummaryOpen(false)
+          setAuditOpen(false)
+        }}
         onNotifications={openMultiNotification}
-        onAlerts={() => { setAlertsOpen(true); setDashboardOpen(false); setReportsOpen(false); setDailySummaryOpen(false); setAuditOpen(false); setCobranzaOpen(false) }}
-        onDailySummary={() => { setDailySummaryOpen(true); setDashboardOpen(false); setReportsOpen(false); setAlertsOpen(false); setAuditOpen(false); setCobranzaOpen(false) }}
-        onAudit={() => { setAuditOpen(true); setDashboardOpen(false); setReportsOpen(false); setAlertsOpen(false); setDailySummaryOpen(false); setCobranzaOpen(false) }}
+        onAlerts={() => {
+          setAlertsOpen(true)
+          setDashboardOpen(false)
+          setReportsOpen(false)
+          setDailySummaryOpen(false)
+          setAuditOpen(false)
+          setCobranzaOpen(false)
+        }}
+        onDailySummary={() => {
+          setDailySummaryOpen(true)
+          setDashboardOpen(false)
+          setReportsOpen(false)
+          setAlertsOpen(false)
+          setAuditOpen(false)
+          setCobranzaOpen(false)
+        }}
+        onAudit={() => {
+          setAuditOpen(true)
+          setDashboardOpen(false)
+          setReportsOpen(false)
+          setAlertsOpen(false)
+          setDailySummaryOpen(false)
+          setCobranzaOpen(false)
+        }}
         onQuickMode={() => setQuickModeOpen(true)}
         onPdaMode={() => setPdaModeOpen(true)}
         onWhatsAppQueue={() => setWhatsAppQueueOpen(true)}
@@ -1371,21 +1465,17 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
         </Card>
 
         <div className="sticky top-16 z-20 -mx-4 mt-3 grid gap-2 border-b border-slate-200/70 bg-slate-50/95 px-4 py-2 backdrop-blur-md dark:border-slate-800/70 dark:bg-slate-950/95 sm:static sm:mx-0 sm:mt-6 sm:gap-3 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none sm:dark:bg-transparent lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
-          <div className="relative min-w-0" data-tour="search">
-            <Search className="absolute left-4 top-3.5 text-slate-500 dark:text-slate-400" size={20} />
-            <Input
-              ref={searchRef}
-              className="pl-12"
-              placeholder={`Buscar en ${classroom.grade} ${classroom.section}: apellido, nombre o DNI`}
-              value={query}
-              onChange={(event) => { setQuery(event.target.value); setSearchHint('') }}
-              onKeyDown={handleSearchKey}
-              enterKeyHint="search"
-              aria-describedby={searchHint ? 'search-hint' : undefined}
-            />
-            {query && <button type="button" onClick={() => { setQuery(''); setSearchHint('') }} className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800" aria-label="Limpiar búsqueda"><X size={18} /></button>}
-            {searchHint && <p id="search-hint" role="status" className="mt-1 text-xs font-semibold text-amber-700 dark:text-amber-400">{searchHint}</p>}
-          </div>
+          <AttendanceSearch
+            searchRef={searchRef}
+            classroom={classroom}
+            query={query}
+            hint={searchHint}
+            onQueryChange={(value) => {
+              setQuery(value)
+              setSearchHint('')
+            }}
+            onKeyDown={handleSearchKey}
+          />
 
           <div className="no-scrollbar -mx-4 flex min-w-0 items-center gap-2 overflow-x-auto px-4 sm:mx-0 sm:px-0">
             <LateNoTimeSwitch active={lateNoTime} onChange={setLateNoTime} />
@@ -1482,7 +1572,15 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
 
       <MobileTabBar
         pendingCount={pendingCount}
-        onList={() => { setDashboardOpen(false); setReportsOpen(false); setAlertsOpen(false); setDailySummaryOpen(false); setAuditOpen(false); setCobranzaOpen(false); window.scrollTo({ top: 0, behavior: 'smooth' }) }}
+        onList={() => {
+          setDashboardOpen(false)
+          setReportsOpen(false)
+          setAlertsOpen(false)
+          setDailySummaryOpen(false)
+          setAuditOpen(false)
+          setCobranzaOpen(false)
+          window.scrollTo({ top: 0, behavior: 'smooth' })
+        }}
         onQuick={() => setQuickModeOpen(true)}
         onSummary={() => setDailySummaryOpen(true)}
         onWhatsApp={() => setWhatsAppQueueOpen(true)}
@@ -1612,7 +1710,10 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
         classrooms={classrooms}
         currentClassroom={classroom}
         students={students}
-        onOpenCaseFile={(student) => { setAlertsOpen(false); setCaseFileStudent(student) }}
+        onOpenCaseFile={(student) => {
+          setAlertsOpen(false)
+          setCaseFileStudent(student)
+        }}
         onOpenWhatsApp={(student, alertType) => {
           setAlertsOpen(false)
           const type: WhatsAppMessageType = alertType === 'ABSENCE' ? 'ABSENCE' : alertType === 'FREQUENT_LATE' ? 'FREQUENT_LATE' : alertType === 'THIRD_NOTIFICATION' ? 'RECURRENCE_3' : 'RECURRENCE_2'
@@ -1626,12 +1727,18 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
         classrooms={classrooms}
         currentClassroom={classroom}
         today={today}
-        onOpenAlerts={() => { setDailySummaryOpen(false); setAlertsOpen(true) }}
+        onOpenAlerts={() => {
+          setDailySummaryOpen(false)
+          setAlertsOpen(true)
+        }}
         refreshKey={realtimeState.revision}
         dayStatusEnabled={dayStatus.available}
         calendarToday={calendarToday}
         onDayChanged={() => void reloadDayStatus()}
-        onOpenWhatsAppQueue={() => { setDailySummaryOpen(false); setWhatsAppQueueOpen(true) }}
+        onOpenWhatsAppQueue={() => {
+          setDailySummaryOpen(false)
+          setWhatsAppQueueOpen(true)
+        }}
         students={activeStudents}
         attendanceRecords={records}
         presentationRecords={presentationRecords}
@@ -1645,7 +1752,10 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
       <SharedDocumentDialog
         file={sharedFile}
         students={activeStudents}
-        classroomLabel={(student) => { const room = classroomMap.get(student.classroomId); return room ? `${room.grade} ${room.section} · ${room.level}` : '' }}
+        classroomLabel={(student) => {
+          const room = classroomMap.get(student.classroomId)
+          return room ? `${room.grade} ${room.section} · ${room.level}` : ''
+        }}
         statusOf={sharedStudentStatus}
         onPick={pickSharedStudent}
         onClose={() => setSharedFile(null)}
@@ -1655,14 +1765,20 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
         target={justifyTarget}
         initialFile={sharedForJustify}
         userName={userName}
-        onClose={() => { setJustifyTarget(null); setSharedForJustify(null) }}
+        onClose={() => {
+          setJustifyTarget(null)
+          setSharedForJustify(null)
+        }}
         onLateSaved={(rec) => {
           setRecords((curr) => curr.map((r) => (r.id === rec.id ? rec : r)))
           if (rec.justified) setNotifications((curr) => curr.filter((item) => !(item.attendanceId === rec.id && item.notificationType === 'LATE_ENTRY' && !item.presentationControlId)))
           else void getNotifications().then(setNotifications).catch((error) => reportError('Attendance', error))
           toast.success(rec.justified ? 'Tardanza justificada' : 'Justificación quitada')
         }}
-        onAbsenceSaved={(absence) => { upsertAbsence(absence); toast.success(absence.status === 'JUSTIFIED' ? 'Falta justificada' : 'Justificación quitada') }}
+        onAbsenceSaved={(absence) => {
+          upsertAbsence(absence)
+          toast.success(absence.status === 'JUSTIFIED' ? 'Falta justificada' : 'Justificación quitada')
+        }}
       />
 
       <PermissionDialog
@@ -1671,7 +1787,10 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
         today={today}
         userName={userName}
         onClose={() => setPermissionStudent(null)}
-        onChanged={() => { void reloadDayStatus(); toast.success('Permisos actualizados') }}
+        onChanged={() => {
+          void reloadDayStatus()
+          toast.success('Permisos actualizados')
+        }}
       />
 
       <MarkAbsenceDialog
@@ -1698,7 +1817,10 @@ export default function Attendance({ userName, userRole, classrooms, classroom, 
           student={caseFileStudent}
           classroom={caseFileStudent ? classrooms.find((item) => item.id === caseFileStudent.classroomId) : undefined}
           onClose={() => setCaseFileStudent(null)}
-          onOpenWhatsApp={(student) => { setCaseFileStudent(null); openWhatsAppModal(student) }}
+          onOpenWhatsApp={(student) => {
+            setCaseFileStudent(null)
+            openWhatsAppModal(student)
+          }}
         />
       </Deferred>
 

@@ -44,15 +44,24 @@ export default function StudentCaseFile({ student, classroom, onClose, onOpenWha
   const [toDate, setToDate] = useState('')
   const [history, setHistory] = useState<StudentDayHistory | null>(null)
 
+  const studentId = student?.id
   useEffect(() => {
-    if (!student) { setData(null); return }
+    if (!studentId) { setData(null); return }
+    let cancelled = false
     setLoading(true); setError('')
-    getStudentCaseFile(student.id).then(setData).catch((err) => { reportError('StudentCaseFile', err); setError(friendlyError(err, 'No se pudo cargar el expediente.')) }).finally(() => setLoading(false))
+    getStudentCaseFile(studentId).then((result) => {
+      if (!cancelled) setData(result)
+    }).catch((err) => {
+      reportError('StudentCaseFile', err)
+      if (!cancelled) setError(friendlyError(err, 'No se pudo cargar el expediente.'))
+    }).finally(() => { if (!cancelled) setLoading(false) })
     // Faltas, permisos y salidas (Fase 14): si falla, el expediente se muestra igual sin ellos.
     setHistory(null)
-    getStudentDayHistory(student.id).then(setHistory).catch((err) => reportError('StudentCaseFile', err))
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- recargar solo si cambia el alumno, no en cada nueva referencia del objeto
-  }, [student?.id])
+    getStudentDayHistory(studentId).then((result) => {
+      if (!cancelled) setHistory(result)
+    }).catch((err) => reportError('StudentCaseFile', err))
+    return () => { cancelled = true }
+  }, [studentId])
 
   const metrics = useMemo(() => {
     if (!data) return { attendance:0, late:0, absences:0, incidents:0, notifications:0, openAlerts:0 }
